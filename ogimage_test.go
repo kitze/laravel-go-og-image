@@ -5,6 +5,7 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,4 +154,80 @@ func TestLaravelPackageAndTinkererOGEndpoint(t *testing.T) {
 		t.Fatalf("second cached HTTP hit failed")
 	}
 	t.Logf("cached /api/og response latency: %v", time.Since(start))
+}
+
+func TestCacheKeyCollisionIsolationMutationSafetyAndLongTextPerformance(t *testing.T) {
+	t.Parallel()
+
+	r := ogimage.New()
+
+	// 1. Delimiter-containing fields must never collide in Tinkerer or Card cache keys.
+	t1, err := r.RenderTinkererCard(ogimage.TinkererCard{
+		Type:     ogimage.TinkererTypeArticle,
+		Title:    "A|B",
+		Subtitle: "C",
+		Seed:     "fixed",
+	})
+	if err != nil {
+		t.Fatalf("RenderTinkererCard 1: %v", err)
+	}
+	t2, err := r.RenderTinkererCard(ogimage.TinkererCard{
+		Type:     ogimage.TinkererTypeArticle,
+		Title:    "A",
+		Subtitle: "B|C",
+		Seed:     "fixed",
+	})
+	if err != nil {
+		t.Fatalf("RenderTinkererCard 2: %v", err)
+	}
+	if bytes.Equal(t1, t2) {
+		t.Fatal("Tinkerer cache key collided on pipe delimiter")
+	}
+
+	c1 := ogimage.DefaultCard("A|B")
+	c1.Subtitle = "C"
+	c2 := ogimage.DefaultCard("A")
+	c2.Subtitle = "B|C"
+	cb1, err := r.RenderCard(c1)
+	if err != nil {
+		t.Fatalf("RenderCard 1: %v", err)
+	}
+	cb2, err := r.RenderCard(c2)
+	if err != nil {
+		t.Fatalf("RenderCard 2: %v", err)
+	}
+	if bytes.Equal(cb1, cb2) {
+		t.Fatal("Card cache key collided on pipe delimiter")
+	}
+
+	// 2. Mutating a returned PNG slice must not corrupt cached entries.
+	orig0 := cb1[0]
+	cb1[0] ^= 0xFF
+	cb1Again, err := r.RenderCard(c1)
+	if err != nil {
+		t.Fatalf("RenderCard 1 cached: %v", err)
+	}
+	if cb1Again[0] != orig0 {
+		t.Fatalf("cached PNG was mutated through returned slice: got 0x%x want 0x%x", cb1Again[0], orig0)
+	}
+	cb1Again[0] ^= 0xFF
+	cb1Third, err := r.RenderCard(c1)
+	if err != nil {
+		t.Fatalf("RenderCard 1 third: %v", err)
+	}
+	if cb1Third[0] != orig0 {
+		t.Fatalf("cached PNG was mutated through cache-hit slice: got 0x%x want 0x%x", cb1Third[0], orig0)
+	}
+
+	// 3. Very long unspaced text must render in linear time without quadratic CPU blowup.
+	start := time.Now()
+	longCard := ogimage.DefaultCard(strings.Repeat("W", 100_000))
+	longPNG, err := ogimage.RenderCardPNG(longCard)
+	if err != nil {
+		t.Fatalf("RenderCardPNG long text: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("RenderCardPNG on 100k-char title took %v (possible quadratic regression)", elapsed)
+	}
+	assertValidNonBlankPNG(t, longPNG, 1200, 630)
 }

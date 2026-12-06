@@ -1,6 +1,7 @@
 package ogimage
 
 import (
+	"bytes"
 	"container/list"
 	"sync"
 	"time"
@@ -54,13 +55,14 @@ func (c *lruCache) Get(key string) ([]byte, bool) {
 		return nil, false
 	}
 	c.ll.MoveToFront(elem)
-	return entry.value, true
+	return bytes.Clone(entry.value), true
 }
 
 func (c *lruCache) Set(key string, value []byte) {
 	if c == nil || c.capacity <= 0 {
 		return
 	}
+	copied := bytes.Clone(value)
 	exp := time.Now().Add(c.ttl)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -68,12 +70,12 @@ func (c *lruCache) Set(key string, value []byte) {
 	if elem, ok := c.items[key]; ok {
 		c.ll.MoveToFront(elem)
 		entry := elem.Value.(*cacheEntry)
-		entry.value = value
+		entry.value = copied
 		entry.expiresAt = exp
 		return
 	}
 
-	elem := c.ll.PushFront(&cacheEntry{key: key, value: value, expiresAt: exp})
+	elem := c.ll.PushFront(&cacheEntry{key: key, value: copied, expiresAt: exp})
 	c.items[key] = elem
 	for c.ll.Len() > c.capacity {
 		back := c.ll.Back()

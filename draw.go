@@ -246,7 +246,11 @@ func drawRoundedRect(
 		for px := minX; px <= maxX; px++ {
 			fpx := float64(px) + 0.5
 			if skipInner && fpx > x+margin && fpx < x+w-margin {
-				px = int(math.Floor(x+w-margin)) - 1
+				next := int(math.Ceil(x + w - margin - 0.5))
+				if next <= px {
+					next = px + 1
+				}
+				px = next - 1
 				continue
 			}
 			d := signedDistRoundedRect(fpx, fpy, cx, cy, hx, hy, radius)
@@ -522,12 +526,41 @@ func wrapTextPixel(face font.Face, input string, maxWidth float64, maxLines int,
 }
 
 func truncateToPixelWidth(face font.Face, text string, maxWidth, letterSpacing float64) string {
-	ellipsis := "…"
+	const ellipsisRune = '…'
+	const ellipsis = "…"
 	runes := []rune(text)
+	if len(runes) == 0 {
+		return ellipsis
+	}
+
+	var spacingFixed fixed.Int26_6
+	if letterSpacing != 0 {
+		spacingFixed = fixed.Int26_6(math.Round(letterSpacing * 64.0))
+	}
+	ellipsisAdv, _ := face.GlyphAdvance(ellipsisRune)
+
+	// Single linear pass to record exact cumulative advance for every prefix.
+	prefixW := make([]fixed.Int26_6, len(runes)+1)
+	var total fixed.Int26_6
+	var prev rune = -1
+	for i, r := range runes {
+		if prev >= 0 {
+			total += face.Kern(prev, r) + spacingFixed
+		}
+		if adv, ok := face.GlyphAdvance(r); ok {
+			total += adv
+		}
+		prefixW[i+1] = total
+		prev = r
+	}
+
 	for n := len(runes); n > 0; n-- {
-		candidate := strings.TrimRight(string(runes[:n]), " ") + ellipsis
-		if measureTextWidth(face, candidate, letterSpacing) <= maxWidth {
-			return candidate
+		if runes[n-1] == ' ' {
+			continue
+		}
+		w := prefixW[n] + face.Kern(runes[n-1], ellipsisRune) + spacingFixed + ellipsisAdv
+		if float64(w)/64.0 <= maxWidth {
+			return string(runes[:n]) + ellipsis
 		}
 	}
 	return ellipsis
@@ -535,13 +568,29 @@ func truncateToPixelWidth(face font.Face, text string, maxWidth, letterSpacing f
 
 func splitWordToWidth(face font.Face, word string, maxWidth, letterSpacing float64) (string, string) {
 	runes := []rune(word)
+	if len(runes) == 0 {
+		return "", ""
+	}
+	var spacingFixed fixed.Int26_6
+	if letterSpacing != 0 {
+		spacingFixed = fixed.Int26_6(math.Round(letterSpacing * 64.0))
+	}
 	best := 1
-	for n := 1; n <= len(runes); n++ {
-		if measureTextWidth(face, string(runes[:n]), letterSpacing) <= maxWidth {
-			best = n
+	var total fixed.Int26_6
+	var prev rune = -1
+	for i, r := range runes {
+		if prev >= 0 {
+			total += face.Kern(prev, r) + spacingFixed
+		}
+		if adv, ok := face.GlyphAdvance(r); ok {
+			total += adv
+		}
+		if float64(total)/64.0 <= maxWidth {
+			best = i + 1
 		} else {
 			break
 		}
+		prev = r
 	}
 	return string(runes[:best]), string(runes[best:])
 }

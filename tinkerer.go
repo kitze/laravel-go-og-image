@@ -305,7 +305,30 @@ func RenderTinkererCardPNG(opts TinkererCard) ([]byte, error) {
 }
 
 func tinkererCacheKey(o TinkererCard) string {
+	appName := strings.TrimSpace(o.AppName)
+	if appName == "" {
+		appName = "Tinkerer Club"
+	}
+	canonicalType := TinkererTypeArticle
+	defaultTitle := "Tinkerer article"
+	switch o.Type {
+	case TinkererTypeProfile:
+		canonicalType = TinkererTypeProfile
+		defaultTitle = "Tinkerer profile"
+	case TinkererTypePage:
+		canonicalType = TinkererTypePage
+		defaultTitle = appName
+	case TinkererTypeProject:
+		canonicalType = TinkererTypeProject
+		defaultTitle = "Tinkerer project"
+	}
+	title := cleanParam(o.Title, defaultTitle, 120)
+	subtitle := cleanParam(o.Subtitle, appName, 100)
+	seed := cleanParam(o.Seed, title, 160)
+
 	h := sha256.New()
-	fmt.Fprintf(h, "tinkerer|%s|%s|%s|%s|%s", o.Type, o.Title, o.Subtitle, o.Seed, o.AppName)
+	for _, s := range []string{"tinkerer", string(canonicalType), title, subtitle, seed, appName} {
+		fmt.Fprintf(h, "%d:%s\x00", len(s), s)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }

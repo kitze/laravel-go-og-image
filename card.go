@@ -263,11 +263,14 @@ func RenderCardPNG(card Card) ([]byte, error) {
 
 func cardCacheKey(c Card) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "card|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%d|%d",
+	for _, s := range []string{
+		"card",
 		c.Title, c.Subtitle, c.Eyebrow, c.Footer, c.Badge,
 		c.Background, c.BackgroundEnd, c.Foreground, c.Muted, c.Accent, c.AccentSecondary,
-		c.Width, c.Height,
-	)
+	} {
+		fmt.Fprintf(h, "%d:%s\x00", len(s), s)
+	}
+	fmt.Fprintf(h, "%d:%d", c.Width, c.Height)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
