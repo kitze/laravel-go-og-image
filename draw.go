@@ -409,9 +409,8 @@ func measureTextWidth(face font.Face, s string, letterSpacing float64) float64 {
 		if prev >= 0 {
 			total += face.Kern(prev, r)
 		}
-		if adv, ok := face.GlyphAdvance(r); ok {
-			total += adv
-		}
+		adv, _ := face.GlyphAdvance(r)
+		total += adv
 		if i < len(runes)-1 {
 			total += fixed.Int26_6(math.Round(letterSpacing * 64.0))
 		}
@@ -449,9 +448,8 @@ func drawText(img *image.RGBA, face font.Face, text string, x, baselineY float64
 		}
 		d.Dot = fixed.Point26_6{X: dotX, Y: dotY}
 		d.DrawString(string(r))
-		if adv, ok := face.GlyphAdvance(r); ok {
-			dotX += adv
-		}
+		adv, _ := face.GlyphAdvance(r)
+		dotX += adv
 		dotX += spacingFixed
 		prev = r
 	}
@@ -547,9 +545,8 @@ func truncateToPixelWidth(face font.Face, text string, maxWidth, letterSpacing f
 		if prev >= 0 {
 			total += face.Kern(prev, r) + spacingFixed
 		}
-		if adv, ok := face.GlyphAdvance(r); ok {
-			total += adv
-		}
+		adv, _ := face.GlyphAdvance(r)
+		total += adv
 		prefixW[i+1] = total
 		prev = r
 	}
@@ -582,9 +579,8 @@ func splitWordToWidth(face font.Face, word string, maxWidth, letterSpacing float
 		if prev >= 0 {
 			total += face.Kern(prev, r) + spacingFixed
 		}
-		if adv, ok := face.GlyphAdvance(r); ok {
-			total += adv
-		}
+		adv, _ := face.GlyphAdvance(r)
+		total += adv
 		if float64(total)/64.0 <= maxWidth {
 			best = i + 1
 		} else {

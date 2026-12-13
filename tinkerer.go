@@ -157,8 +157,11 @@ func RenderTinkererCardPNG(opts TinkererCard) ([]byte, error) {
 
 	title := cleanParam(opts.Title, defaultTitle, 120)
 	subtitle := cleanParam(opts.Subtitle, appName, 100)
-	seed := cleanParam(opts.Seed, title, 160)
-	artwork := CreateArticleArtwork(seed)
+	var artwork ArticleArtwork
+	if !isProfile {
+		seed := cleanParam(opts.Seed, title, 160)
+		artwork = CreateArticleArtwork(seed)
+	}
 
 	img := image.NewRGBA(image.Rect(0, 0, DefaultWidth, DefaultHeight))
 
@@ -211,15 +214,17 @@ func RenderTinkererCardPNG(opts TinkererCard) ([]byte, error) {
 		color.RGBA{}, 0, borderCol, borderAlpha, 2.0)
 
 	// 4. Typography colors.
-	eyebrowCol := mustHexColor(artwork.Palette[3])
-	titleCol := mustHexColor("#fffaf0")
-	subtitleCol := color.RGBA{R: 255, G: 250, B: 240, A: 219} // rgba(255,250,240,.86)
-	footerCol := color.RGBA{R: 255, G: 250, B: 240, A: 184}   // rgba(255,250,240,.72)
+	var eyebrowCol, titleCol, subtitleCol, footerCol color.RGBA
 	if isProfile {
 		eyebrowCol = mustHexColor("#936227")
 		titleCol = mustHexColor("#211d18")
 		subtitleCol = mustHexColor("#716453")
 		footerCol = mustHexColor("#8d7b65")
+	} else {
+		eyebrowCol = mustHexColor(artwork.Palette[3])
+		titleCol = mustHexColor("#fffaf0")
+		subtitleCol = color.RGBA{R: 255, G: 250, B: 240, A: 219} // rgba(255,250,240,.86)
+		footerCol = color.RGBA{R: 255, G: 250, B: 240, A: 184}   // rgba(255,250,240,.72)
 	}
 
 	// 5. Measure & vertically center eyebrow + title + subtitle stack.
@@ -324,7 +329,10 @@ func tinkererCacheKey(o TinkererCard) string {
 	}
 	title := cleanParam(o.Title, defaultTitle, 120)
 	subtitle := cleanParam(o.Subtitle, appName, 100)
-	seed := cleanParam(o.Seed, title, 160)
+	seed := ""
+	if canonicalType != TinkererTypeProfile {
+		seed = cleanParam(o.Seed, title, 160)
+	}
 
 	h := sha256.New()
 	for _, s := range []string{"tinkerer", string(canonicalType), title, subtitle, seed, appName} {

@@ -10,6 +10,9 @@ import (
 	"image/png"
 	"math"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/image/font"
 )
 
 // Card describes an editorial OpenGraph card (ZTS & general sites).
@@ -145,8 +148,39 @@ func RenderCardPNG(card Card) ([]byte, error) {
 	padY := math.Round(68.0 * scale)
 	textAreaW := max(120.0, wf-padX*2)
 
-	// 3. Top row: Eyebrow (left) + Brand Badge pill (right).
+	// 3. Top row: Brand Badge pill (right) + Eyebrow (left), constrained so they never overlap or overflow.
 	cursorY := padY + 24.0*scale
+	badge := normalizeWhitespace(card.Badge)
+	var (
+		hasBadge  bool
+		badgeText string
+		badgeTW   float64
+		badgeW    float64
+		badgeH    float64
+		badgeX    float64
+		badgeY    float64
+		badgeFace font.Face
+	)
+	if badge != "" {
+		badgeSize := clampFloat(18.0*scale, 11, 28)
+		face, err := newFace(fontBold, badgeSize)
+		if err != nil {
+			return nil, err
+		}
+		defer face.Close()
+		badgePadX := 20.0 * scale
+		maxBadgeW := max(64.0*scale, min(wf*0.40, textAreaW))
+		maxBadgeTextW := max(0.0, maxBadgeW-badgePadX*2)
+		badgeText = fitSingleLine(face, badge, maxBadgeTextW, 0)
+		badgeTW = measureTextWidth(face, badgeText, 0)
+		badgeH = math.Round(badgeSize * 2.05)
+		badgeW = clampFloat(badgeTW+badgePadX*2, 64.0*scale, maxBadgeW)
+		badgeX = max(padX, wf-padX-badgeW)
+		badgeY = padY + 2.0*scale
+		badgeFace = face
+		hasBadge = true
+	}
+
 	eyebrow := strings.ToUpper(normalizeWhitespace(card.Eyebrow))
 	eyebrowSize := clampFloat(20.0*scale, 11, 32)
 	eyebrowSpacing := max(1.0, 2.2*scale)
@@ -155,49 +189,41 @@ func RenderCardPNG(card Card) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		defer face.Close()
 		topRowY := padY + eyebrowSize + 10.0*scale
 		dotR := max(3.0, 5.5*scale)
 		dotCX := padX + dotR
 		dotCY := topRowY - eyebrowSize*0.34
-		drawFilledCircle(img, dotCX, dotCY, dotR, accentCol, 1.0)
-		drawText(img, face, eyebrow, padX+dotR*2+12.0*scale, topRowY, accentCol, eyebrowSpacing)
-		face.Close()
-		cursorY = topRowY + 42.0*scale
+		eyebrowX := padX + dotR*2 + 12.0*scale
+		eyebrowRight := wf - padX
+		if hasBadge {
+			eyebrowRight = badgeX - max(8.0, 20.0*scale)
+		}
+		eyebrowMaxW := eyebrowRight - eyebrowX
+		eyebrowText := fitSingleLine(face, eyebrow, eyebrowMaxW, eyebrowSpacing)
+		if eyebrowText != "" {
+			drawFilledCircle(img, dotCX, dotCY, dotR, accentCol, 1.0)
+			drawText(img, face, eyebrowText, eyebrowX, topRowY, accentCol, eyebrowSpacing)
+			cursorY = topRowY + 42.0*scale
+		}
 	}
 
-	badge := normalizeWhitespace(card.Badge)
-	if badge != "" {
-		badgeSize := clampFloat(18.0*scale, 11, 28)
-		face, err := newFace(fontBold, badgeSize)
-		if err != nil {
-			return nil, err
-		}
-		tw := measureTextWidth(face, badge, 0)
-		badgePadX := 20.0 * scale
-		badgeH := math.Round(badgeSize * 2.05)
-		badgeW := clampFloat(tw+badgePadX*2, 64.0*scale, wf*0.40)
-		badgeX := max(padX, wf-padX-badgeW)
-		badgeY := padY + 2.0*scale
+	if hasBadge {
 		drawRoundedRect(img, badgeX, badgeY, badgeW, badgeH, badgeH/2.0,
 			accentCol, 0.20, accentCol, 0.60, max(1.0, 1.5*scale))
-		textX := badgeX + (badgeW-tw)/2.0
-		textY := badgeY + badgeH*0.65
-		drawText(img, face, badge, textX, textY, fgCol, 0)
-		face.Close()
-		if eyebrow == "" {
+		if badgeText != "" {
+			textX := badgeX + (badgeW-badgeTW)/2.0
+			textY := badgeY + badgeH*0.65
+			drawText(img, badgeFace, badgeText, textX, textY, fgCol, 0)
+		}
+		if cursorY < badgeY+badgeH+34.0*scale {
 			cursorY = badgeY + badgeH + 34.0*scale
 		}
 	}
 
 	// 4. Responsive bold wrapped title + muted wrapped subtitle.
 	titleText := normalizeWhitespace(card.Title)
-	titleSize := 64.0 * scale
-	if len(titleText) > 55 {
-		titleSize = 48.0 * scale
-	} else if len(titleText) > 30 {
-		titleSize = 56.0 * scale
-	}
-	titleSize = clampFloat(titleSize, 18, 96)
+	titleSize := editorialTitleSize(titleText, scale)
 	titleLineH := math.Round(titleSize * 1.20)
 
 	titleFace, err := newFace(fontBold, titleSize)
@@ -255,10 +281,38 @@ func RenderCardPNG(card Card) ([]byte, error) {
 		}
 		defer fFace.Close()
 		footerY := math.Round(hf - padY + 4.0*scale)
-		drawText(img, fFace, footer, padX, footerY, mutedCol, 0)
+		footerText := fitSingleLine(fFace, footer, textAreaW, 0)
+		if footerText != "" {
+			drawText(img, fFace, footerText, padX, footerY, mutedCol, 0)
+		}
 	}
 
 	return encodePNG(img)
+}
+
+func editorialTitleSize(titleText string, scale float64) float64 {
+	titleSize := 64.0 * scale
+	n := utf8.RuneCountInString(titleText)
+	if n > 55 {
+		titleSize = 48.0 * scale
+	} else if n > 30 {
+		titleSize = 56.0 * scale
+	}
+	return clampFloat(titleSize, 18, 96)
+}
+
+func fitSingleLine(face font.Face, text string, maxWidth, letterSpacing float64) string {
+	if text == "" || maxWidth <= 0 {
+		return ""
+	}
+	if measureTextWidth(face, text, letterSpacing) <= maxWidth {
+		return text
+	}
+	truncated := truncateToPixelWidth(face, text, maxWidth, letterSpacing)
+	if measureTextWidth(face, truncated, letterSpacing) > maxWidth {
+		return ""
+	}
+	return truncated
 }
 
 func cardCacheKey(c Card) string {

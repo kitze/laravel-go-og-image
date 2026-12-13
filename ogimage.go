@@ -12,6 +12,7 @@ import (
 	"embed"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -23,15 +24,15 @@ import (
 )
 
 const (
-	DefaultWidth           = 1200
-	DefaultHeight          = 630
-	MinDimension           = 200
-	MaxDimension           = 2400
-	DefaultCacheCapacity   = 256
-	DefaultCacheTTL        = time.Hour
-	DefaultCacheControl    = "public, max-age=86400, stale-while-revalidate=604800"
-	ImmutableCacheControl  = "public, max-age=31536000, immutable"
-	ProfileCacheControl    = "public, max-age=3600, stale-while-revalidate=86400"
+	DefaultWidth          = 1200
+	DefaultHeight         = 630
+	MinDimension          = 200
+	MaxDimension          = 2400
+	DefaultCacheCapacity  = 256
+	DefaultCacheTTL       = time.Hour
+	DefaultCacheControl   = "public, max-age=86400, stale-while-revalidate=604800"
+	ImmutableCacheControl = "public, max-age=31536000, immutable"
+	ProfileCacheControl   = "public, max-age=3600, stale-while-revalidate=86400"
 )
 
 //go:embed fonts/*.ttf
@@ -81,11 +82,11 @@ func newFace(f *opentype.Font, size float64) (font.Face, error) {
 
 // Config configures the ogimage Renderer Laravel package.
 type Config struct {
-	DefaultWidth  int
-	DefaultHeight int
-	CacheCapacity int
-	CacheTTL      time.Duration
-	CacheControl  string
+	DefaultWidth   int
+	DefaultHeight  int
+	CacheCapacity  int
+	CacheTTL       time.Duration
+	CacheControl   string
 	DefaultAppName string
 }
 
@@ -101,6 +102,15 @@ func DefaultConfig() Config {
 	}
 }
 
+func (cfg *Config) normalizeCache() {
+	if cfg.CacheCapacity <= 0 {
+		cfg.CacheCapacity = DefaultCacheCapacity
+	}
+	if cfg.CacheTTL <= 0 {
+		cfg.CacheTTL = DefaultCacheTTL
+	}
+}
+
 // Renderer renders and caches OpenGraph PNG images and implements laravel.Package.
 type Renderer struct {
 	configure []func(*Config)
@@ -112,8 +122,11 @@ type Renderer struct {
 func New(configure ...func(*Config)) *Renderer {
 	cfg := DefaultConfig()
 	for _, fn := range configure {
-		fn(&cfg)
+		if fn != nil {
+			fn(&cfg)
+		}
 	}
+	cfg.normalizeCache()
 	return &Renderer{
 		configure: configure,
 		cfg:       cfg,
@@ -136,8 +149,11 @@ func (r *Renderer) Register(app *laravel.Registrar) error {
 	cfg.DefaultAppName = env.String("APP_NAME", "Tinkerer Club")
 
 	for _, fn := range r.configure {
-		fn(&cfg)
+		if fn != nil {
+			fn(&cfg)
+		}
 	}
+	cfg.normalizeCache()
 
 	if err := ValidateDimensions(cfg.DefaultWidth, cfg.DefaultHeight); err != nil {
 		return err
@@ -203,7 +219,29 @@ func (r *Renderer) ServeCard(card Card) *web.Response {
 // ServeTinkererOG handles Tinkerer Club's `GET /api/og?type=&title=&subtitle=&seed=`
 // endpoint directly, matching apps/web/src/app/api/og/route.tsx headers & defaults.
 func (r *Renderer) ServeTinkererOG(req *web.Request) *web.Response {
-	q := req.URL.Query()
+	if req == nil || req.URL == nil {
+		return &web.Response{
+			Status: http.StatusBadRequest,
+			Header: http.Header{
+				"Content-Type":           {"text/plain; charset=utf-8"},
+				"Cache-Control":          {"no-store"},
+				"X-Content-Type-Options": {"nosniff"},
+			},
+			Body: []byte("invalid request"),
+		}
+	}
+	q, err := url.ParseQuery(req.URL.RawQuery)
+	if err != nil {
+		return &web.Response{
+			Status: http.StatusBadRequest,
+			Header: http.Header{
+				"Content-Type":           {"text/plain; charset=utf-8"},
+				"Cache-Control":          {"no-store"},
+				"X-Content-Type-Options": {"nosniff"},
+			},
+			Body: []byte("invalid query parameters"),
+		}
+	}
 	appName := r.cfg.DefaultAppName
 	if strings.TrimSpace(appName) == "" {
 		appName = "Tinkerer Club"

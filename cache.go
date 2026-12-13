@@ -17,6 +17,7 @@ type lruCache struct {
 	mu       sync.Mutex
 	capacity int
 	ttl      time.Duration
+	now      func() time.Time
 	ll       *list.List
 	items    map[string]*list.Element
 }
@@ -31,8 +32,26 @@ func newLRUCache(capacity int, ttl time.Duration) *lruCache {
 	return &lruCache{
 		capacity: capacity,
 		ttl:      ttl,
+		now:      time.Now,
 		ll:       list.New(),
 		items:    make(map[string]*list.Element, capacity),
+	}
+}
+
+func (c *lruCache) nowTime() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *lruCache) purgeExpiredLocked(now time.Time) {
+	for key, elem := range c.items {
+		entry := elem.Value.(*cacheEntry)
+		if !now.Before(entry.expiresAt) {
+			c.ll.Remove(elem)
+			delete(c.items, key)
+		}
 	}
 }
 
@@ -40,7 +59,6 @@ func (c *lruCache) Get(key string) ([]byte, bool) {
 	if c == nil {
 		return nil, false
 	}
-	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -49,7 +67,7 @@ func (c *lruCache) Get(key string) ([]byte, bool) {
 		return nil, false
 	}
 	entry := elem.Value.(*cacheEntry)
-	if !now.Before(entry.expiresAt) {
+	if !c.nowTime().Before(entry.expiresAt) {
 		c.ll.Remove(elem)
 		delete(c.items, key)
 		return nil, false
@@ -63,9 +81,11 @@ func (c *lruCache) Set(key string, value []byte) {
 		return
 	}
 	copied := bytes.Clone(value)
-	exp := time.Now().Add(c.ttl)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	now := c.nowTime()
+	exp := now.Add(c.ttl)
 
 	if elem, ok := c.items[key]; ok {
 		c.ll.MoveToFront(elem)
@@ -77,6 +97,9 @@ func (c *lruCache) Set(key string, value []byte) {
 
 	elem := c.ll.PushFront(&cacheEntry{key: key, value: copied, expiresAt: exp})
 	c.items[key] = elem
+	if c.ll.Len() > c.capacity {
+		c.purgeExpiredLocked(now)
+	}
 	for c.ll.Len() > c.capacity {
 		back := c.ll.Back()
 		if back == nil {
@@ -104,5 +127,6 @@ func (c *lruCache) Len() int {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.purgeExpiredLocked(c.nowTime())
 	return c.ll.Len()
 }

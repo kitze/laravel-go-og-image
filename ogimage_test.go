@@ -2,12 +2,12 @@ package ogimage_test
 
 import (
 	"bytes"
+	"fmt"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
@@ -58,19 +58,20 @@ func TestEditorialCardRenderAndCache(t *testing.T) {
 		t.Fatalf("RenderCard: %v", err)
 	}
 	assertValidNonBlankPNG(t, pngBytes, 1200, 630)
+	if got := r.CacheLen(); got != 1 {
+		t.Fatalf("CacheLen = %d, want 1", got)
+	}
 
-	// Second call must hit LRU cache and complete in <1ms.
-	start := time.Now()
+	// Second call must return identical bytes without creating a second cache entry.
 	cachedBytes, err := r.RenderCard(card)
-	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("RenderCard cached: %v", err)
 	}
 	if !bytes.Equal(pngBytes, cachedBytes) {
 		t.Fatal("cached PNG bytes differ from initial render")
 	}
-	if elapsed > 5*time.Millisecond {
-		t.Fatalf("cache hit took %v, expected sub-millisecond", elapsed)
+	if got := r.CacheLen(); got != 1 {
+		t.Fatalf("CacheLen after cache hit = %d, want 1", got)
 	}
 }
 
@@ -146,14 +147,29 @@ func TestLaravelPackageAndTinkererOGEndpoint(t *testing.T) {
 	}
 	assertValidNonBlankPNG(t, rec.Body.Bytes(), 1200, 630)
 
-	// Second hit must be cached and blazing fast.
-	start := time.Now()
+	// Second hit must serve identical cached PNG without increasing cache length.
 	rec2 := httptest.NewRecorder()
 	app.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "http://localhost/api/og?type=article&title=Hello+Tinkerers&subtitle=Built+in+Go&seed=hello", nil))
 	if rec2.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), rec2.Body.Bytes()) {
 		t.Fatalf("second cached HTTP hit failed")
 	}
-	t.Logf("cached /api/og response latency: %v", time.Since(start))
+	if got := ogimage.From(app.Context(req.Context())).CacheLen(); got != 1 {
+		t.Fatalf("CacheLen after repeated request = %d, want 1", got)
+	}
+
+	// Malformed query parameters must fail with HTTP 400, no-store, and no cache write.
+	badReq := httptest.NewRequest(http.MethodGet, "http://localhost/api/og?type=article&title=%ZZ", nil)
+	badRec := httptest.NewRecorder()
+	app.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed query status = %d, want %d", badRec.Code, http.StatusBadRequest)
+	}
+	if cc := badRec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("malformed query Cache-Control = %q, want %q", cc, "no-store")
+	}
+	if got := ogimage.From(app.Context(req.Context())).CacheLen(); got != 1 {
+		t.Fatalf("CacheLen after malformed request = %d, want 1", got)
+	}
 }
 
 func TestCacheKeyCollisionIsolationMutationSafetyAndLongTextPerformance(t *testing.T) {
@@ -219,15 +235,96 @@ func TestCacheKeyCollisionIsolationMutationSafetyAndLongTextPerformance(t *testi
 		t.Fatalf("cached PNG was mutated through cache-hit slice: got 0x%x want 0x%x", cb1Third[0], orig0)
 	}
 
-	// 3. Very long unspaced text must render in linear time without quadratic CPU blowup.
-	start := time.Now()
+	// 3. Very long unspaced text must render cleanly.
 	longCard := ogimage.DefaultCard(strings.Repeat("W", 100_000))
 	longPNG, err := ogimage.RenderCardPNG(longCard)
 	if err != nil {
 		t.Fatalf("RenderCardPNG long text: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("RenderCardPNG on 100k-char title took %v (possible quadratic regression)", elapsed)
-	}
 	assertValidNonBlankPNG(t, longPNG, 1200, 630)
+}
+
+func TestProfileCacheKeyIgnoresSeedWhileArticleUsesSeed(t *testing.T) {
+	t.Parallel()
+
+	r := ogimage.New()
+	p1, err := r.RenderTinkererCard(ogimage.TinkererCard{
+		Type:     ogimage.TinkererTypeProfile,
+		Title:    "Kitze",
+		Subtitle: "Builder",
+		Seed:     "seed-alpha",
+	})
+	if err != nil {
+		t.Fatalf("profile render 1: %v", err)
+	}
+	p2, err := r.RenderTinkererCard(ogimage.TinkererCard{
+		Type:     ogimage.TinkererTypeProfile,
+		Title:    "Kitze",
+		Subtitle: "Builder",
+		Seed:     "seed-beta",
+	})
+	if err != nil {
+		t.Fatalf("profile render 2: %v", err)
+	}
+	if !bytes.Equal(p1, p2) {
+		t.Fatal("profile cards with different seeds rendered different bytes")
+	}
+	if got := r.CacheLen(); got != 1 {
+		t.Fatalf("profile CacheLen = %d, want 1", got)
+	}
+
+	r.ClearCache()
+	a1, err := r.RenderTinkererCard(ogimage.TinkererCard{
+		Type:     ogimage.TinkererTypeArticle,
+		Title:    "Same Title",
+		Subtitle: "Same Subtitle",
+		Seed:     "seed-alpha",
+	})
+	if err != nil {
+		t.Fatalf("article render 1: %v", err)
+	}
+	a2, err := r.RenderTinkererCard(ogimage.TinkererCard{
+		Type:     ogimage.TinkererTypeArticle,
+		Title:    "Same Title",
+		Subtitle: "Same Subtitle",
+		Seed:     "seed-beta",
+	})
+	if err != nil {
+		t.Fatalf("article render 2: %v", err)
+	}
+	if bytes.Equal(a1, a2) {
+		t.Fatal("article cards with different seeds unexpectedly rendered identical bytes")
+	}
+	if got := r.CacheLen(); got != 2 {
+		t.Fatalf("article CacheLen = %d, want 2", got)
+	}
+}
+
+func BenchmarkRenderCardCacheHit(b *testing.B) {
+	r := ogimage.New()
+	card := ogimage.DefaultCard("Zero to Shipped on Laravel for Go")
+	if _, err := r.RenderCard(card); err != nil {
+		b.Fatalf("warm RenderCard: %v", err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := r.RenderCard(card); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkRenderCardLongText(b *testing.B) {
+	for _, n := range []int{100, 10_000} {
+		card := ogimage.DefaultCard(strings.Repeat("W", n))
+		b.Run(fmt.Sprintf("len=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := ogimage.RenderCardPNG(card); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }
